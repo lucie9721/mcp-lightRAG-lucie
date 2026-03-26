@@ -189,6 +189,10 @@ class LightRAGApiClient:
         content_key: str = "content",
         max_items: int = 1000,
         min_chars: int = 1,
+        batch_size: int = 100,
+        wait_for_idle: bool = True,
+        poll_interval_seconds: int = 3,
+        max_wait_seconds: int = 1200,
     ) -> Dict[str, Any]:
         """
         Parse a local JSON file and insert extracted text into the knowledge graph.
@@ -214,12 +218,63 @@ class LightRAGApiClient:
         if max_items is not None and max_items > 0:
             texts = texts[:max_items]
 
-        await self.add_text(texts)
+        # Insert in small batches and optionally wait for pipeline idle after each batch.
+        batch_size = max(1, batch_size)
+        inserted = 0
+        total_batches = (len(texts) + batch_size - 1) // batch_size
+
+        for i in range(total_batches):
+            start = i * batch_size
+            end = min(start + batch_size, len(texts))
+            batch = texts[start:end]
+            request = InsertTextsRequest(
+                texts=batch,
+                file_sources=[path.name] * len(batch),
+            )
+            await self._execute_op(
+                async_insert_texts,
+                f"insert_texts_batch_{i+1}_{path.name}",
+                body=request,
+            )
+            inserted += len(batch)
+
+            if wait_for_idle:
+                await self._wait_for_pipeline_idle(
+                    poll_interval_seconds=poll_interval_seconds,
+                    max_wait_seconds=max_wait_seconds,
+                )
+
         return {
             "action": "inserted",
             "file_path": str(path),
-            "texts_inserted": len(texts),
+            "texts_inserted": inserted,
+            "total_batches": total_batches,
+            "batch_size": batch_size,
+            "wait_for_idle": wait_for_idle,
         }
+
+    async def _wait_for_pipeline_idle(
+        self, poll_interval_seconds: int = 3, max_wait_seconds: int = 1200
+    ) -> Dict[str, Any]:
+        """Poll pipeline status until not busy or timeout."""
+        elapsed = 0
+        poll_interval_seconds = max(1, poll_interval_seconds)
+        max_wait_seconds = max(1, max_wait_seconds)
+        latest_message = ""
+
+        while elapsed <= max_wait_seconds:
+            status = await self.get_pipeline_status()
+            busy = bool(getattr(status, "busy", False))
+            latest_message = str(getattr(status, "latest_message", "") or "")
+            if not busy:
+                return {"idle": True, "elapsed_seconds": elapsed, "latest_message": latest_message}
+            await asyncio.sleep(poll_interval_seconds)
+            elapsed += poll_interval_seconds
+
+        raise TimeoutError(
+            f"Pipeline did not become idle within {max_wait_seconds}s. "
+            f"Latest message: {latest_message}"
+        )
 
     @staticmethod
     def _load_json_maybe_ndjson(path: Path) -> Any:
@@ -275,12 +330,12 @@ class LightRAGApiClient:
             for k in (
                 text_key,
                 content_key,
+                "componentName",
                 "text",
                 "content",
                 "body",
                 "paragraph",
                 "chunk",
-                "value",
                 "document",
             ):
                 if k in data:
@@ -298,14 +353,27 @@ class LightRAGApiClient:
                         if nested:
                             return nested
 
+            # If we didn't match known keys at this level, still recurse into all values.
+            # This is important for JSON shaped like: {"Screen ID-5": [ { ... { "text": ... } } ]}
+            out: List[str] = []
+            for v in data.values():
+                out.extend(
+                    LightRAGApiClient._extract_texts_from_json_data(
+                        v, text_key=text_key, content_key=content_key
+                    ) 
+                )
+            if out:
+                return out
+
             # Fallback: stringify the entire object so we don't drop content.
             try:
                 return [json.dumps(data, ensure_ascii=False)]
             except TypeError:
                 return [str(data)]
 
-        # Fallback for numbers/booleans/etc.
-        return [str(data)]
+        # For non-string primitives, return nothing to avoid polluting the graph
+        # with booleans/numbers that are rarely useful for retrieval.
+        return []
 
     async def upload_file(self, file_path: Union[str, Path]) -> Any:
         """Upload a file to the inputs directory for processing."""

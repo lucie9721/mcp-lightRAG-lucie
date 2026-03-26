@@ -104,6 +104,10 @@ async def ingest_json(
     content_key: str = Field(description="Fallback JSON key for text content", default="content"),
     max_items: int = Field(description="Max number of extracted text items to ingest", default=1000),
     min_chars: int = Field(description="Minimum characters for an extracted text item", default=1),
+    batch_size: int = Field(description="Number of text items per insertion batch", default=100),
+    wait_for_idle: bool = Field(description="If True, wait for pipeline to be idle after each batch", default=True),
+    poll_interval_seconds: int = Field(description="Polling interval while waiting for idle pipeline", default=3),
+    max_wait_seconds: int = Field(description="Maximum wait time for pipeline idle per batch", default=1200),
 ) -> Any:
     api = await get_api(ctx)
     return await api.ingest_json(
@@ -112,6 +116,10 @@ async def ingest_json(
         content_key=content_key,
         max_items=max_items,
         min_chars=min_chars,
+        batch_size=batch_size,
+        wait_for_idle=wait_for_idle,
+        poll_interval_seconds=poll_interval_seconds,
+        max_wait_seconds=max_wait_seconds,
     )
 
 @mcp.tool(name="ingest_file", description="Index a specific local file from the file system. The file must be accessible by the running server.")
