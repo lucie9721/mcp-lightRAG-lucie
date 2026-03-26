@@ -193,6 +193,7 @@ class LightRAGApiClient:
         wait_for_idle: bool = True,
         poll_interval_seconds: int = 3,
         max_wait_seconds: int = 1200,
+        continue_on_error: bool = True,
     ) -> Dict[str, Any]:
         """
         Parse a local JSON file and insert extracted text into the knowledge graph.
@@ -222,35 +223,54 @@ class LightRAGApiClient:
         batch_size = max(1, batch_size)
         inserted = 0
         total_batches = (len(texts) + batch_size - 1) // batch_size
+        failed_batches: List[Dict[str, Any]] = []
 
         for i in range(total_batches):
             start = i * batch_size
             end = min(start + batch_size, len(texts))
             batch = texts[start:end]
-            request = InsertTextsRequest(
-                texts=batch,
-                file_sources=[path.name] * len(batch),
-            )
-            await self._execute_op(
-                async_insert_texts,
-                f"insert_texts_batch_{i+1}_{path.name}",
-                body=request,
-            )
-            inserted += len(batch)
-
-            if wait_for_idle:
-                await self._wait_for_pipeline_idle(
-                    poll_interval_seconds=poll_interval_seconds,
-                    max_wait_seconds=max_wait_seconds,
+            try:
+                request = InsertTextsRequest(
+                    texts=batch,
+                    file_sources=[path.name] * len(batch),
                 )
+                await self._execute_op(
+                    async_insert_texts,
+                    f"insert_texts_batch_{i+1}_{path.name}",
+                    body=request,
+                )
+                inserted += len(batch)
 
+                if wait_for_idle:
+                    await self._wait_for_pipeline_idle(
+                        poll_interval_seconds=poll_interval_seconds,
+                        max_wait_seconds=max_wait_seconds,
+                    )
+            except Exception as e:
+                failed_batches.append(
+                    {
+                        "batch_index": i + 1,
+                        "start_item": start + 1,
+                        "end_item": end,
+                        "items_in_batch": len(batch),
+                        "error": str(e),
+                    }
+                )
+                if not continue_on_error:
+                    break
+
+        status = "inserted" if not failed_batches else ("partial" if inserted > 0 else "failed")
         return {
-            "action": "inserted",
+            "action": status,
             "file_path": str(path),
             "texts_inserted": inserted,
+            "texts_total": len(texts),
             "total_batches": total_batches,
             "batch_size": batch_size,
             "wait_for_idle": wait_for_idle,
+            "failed_batches": failed_batches,
+            "failed_batch_count": len(failed_batches),
+            "continue_on_error": continue_on_error,
         }
 
     async def _wait_for_pipeline_idle(

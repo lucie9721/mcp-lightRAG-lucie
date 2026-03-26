@@ -108,6 +108,7 @@ async def ingest_json(
     wait_for_idle: bool = Field(description="If True, wait for pipeline to be idle after each batch", default=True),
     poll_interval_seconds: int = Field(description="Polling interval while waiting for idle pipeline", default=3),
     max_wait_seconds: int = Field(description="Maximum wait time for pipeline idle per batch", default=1200),
+    continue_on_error: bool = Field(description="If True, keep ingesting next batches when one batch fails", default=True),
 ) -> Any:
     api = await get_api(ctx)
     return await api.ingest_json(
@@ -120,6 +121,7 @@ async def ingest_json(
         wait_for_idle=wait_for_idle,
         poll_interval_seconds=poll_interval_seconds,
         max_wait_seconds=max_wait_seconds,
+        continue_on_error=continue_on_error,
     )
 
 @mcp.tool(name="ingest_file", description="Index a specific local file from the file system. The file must be accessible by the running server.")
